@@ -11,24 +11,34 @@
  * @see {@link file://./../../../modules/big-kiosk-content/service.server.ts} — the data
  */
 import { ArrowUpRightIcon } from "lucide-react";
-import { toDT } from "~/components/big/room-booking/schedule";
+import { formatPromoWhen } from "~/modules/big-kiosk-content/shared";
 
 /** The tight-mapped promo shape the dashboard loader sends. */
 export type MemberPromo = {
   id: string;
   title: string;
   eventDate: string | Date | null;
+  /** Optional "HH:mm" wall-clock start / end of the event. */
+  eventStartTime: string | null;
+  eventEndTime: string | null;
   linkUrl: string;
   imageUrl: string;
 };
 
 /**
- * The card: image with a dark scrim, title + date, and a "Sign up" affordance.
+ * The card: image with a dark scrim, title + date and hours, and a "Sign up"
+ * affordance.
  * The whole card is one external link (new tab).
  *
  * @param props.promo - The promo to render
  */
 export function PromoCardLink({ promo }: { promo: MemberPromo }) {
+  // why: no `todayKey` here — this card is server-rendered too, and the server
+  // does not know the member's local day, so "Today" could mismatch on hydrate.
+  // The shared formatter also keeps the stored UTC-midnight date from slipping
+  // a day for viewers west of Greenwich (so: not DateS / the local zone).
+  const when = formatPromoWhen(promo);
+
   return (
     <a
       href={promo.linkUrl}
@@ -53,13 +63,8 @@ export function PromoCardLink({ promo }: { promo: MemberPromo }) {
           {promo.title}
         </p>
         <div className="mt-1 flex items-center justify-between gap-2">
-          {promo.eventDate ? (
-            <p className="text-sm text-gray-200">
-              {/* why: eventDate is stored as UTC midnight of the picked
-                  calendar date — format in UTC (not DateS/local zone) or the
-                  date shifts a day for viewers west of UTC */}
-              {toDT(promo.eventDate).toUTC().toFormat("EEEE, MMMM d")}
-            </p>
+          {when ? (
+            <p className="text-sm text-gray-200">{when}</p>
           ) : (
             <span aria-hidden />
           )}

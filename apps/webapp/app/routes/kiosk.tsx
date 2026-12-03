@@ -20,7 +20,22 @@
  *   members who have never signed in can book too: they are checked against the
  *   Neon directory and booked on an account-less record. Only people with an
  *   account get the confirmation email, and the wall only promises it to them.
- * - Self-refreshing: revalidates every minute; a live clock + "now" line.
+ * - Self-refreshing: a live clock + "now" line, and the data is re-fetched
+ *   every 30 seconds.
+ * - UNATTENDED, so it must never dead-end. Nobody is sitting at this screen to
+ *   press reload, which shapes how it loads data:
+ *     1. it polls its own JSON endpoint with `fetch` rather than revalidating
+ *        through the router — a failed poll keeps the last good snapshot on
+ *        screen and tries again, where a failed revalidation would swap the
+ *        board for the error page for good (the board doing the polling is
+ *        unmounted with it);
+ *     2. each section is loaded on its own server-side, so one bad query
+ *        costs one section, and that section keeps its previous data;
+ *     3. admin-authored sections render inside their own boundary, so a bad
+ *        promo cannot take the schedule down with it;
+ *     4. the route's error boundary is a "reconnecting" screen that reloads
+ *        the wall by itself the moment the server answers again;
+ *     5. it reloads itself onto a new build after a deploy.
  * - Admin-managed content (Settings → Kiosk CMS): a rotating news banner at
  *   the top, up to three class/event promo cards with sign-up QR codes, a
  *   "book equipment" card (with an enlargeable QR), a welcoming "become a
@@ -41,27 +56,31 @@ import type {
   LoaderFunctionArgs,
   MetaFunction,
 } from "react-router";
-import { data, useFetcher, useLoaderData, useRevalidator } from "react-router";
+import { data, useFetcher, useLoaderData } from "react-router";
 import { ClientOnly } from "remix-utils/client-only";
 import { z } from "zod";
+import { KioskRecoveryScreen } from "~/components/big/kiosk/recovery-screen";
+import { SectionBoundary } from "~/components/big/kiosk/section-boundary";
+import {
+  clearKioskRecoveryAttempts,
+  STALE_AFTER_MS,
+  useKioskBoard,
+} from "~/components/big/kiosk/use-kiosk-board";
 import type { ClientRoomSchedule } from "~/components/big/room-booking/schedule";
 import {
   overlapsAnyWindow,
   toDateTimeLocalValue,
   toDT,
 } from "~/components/big/room-booking/schedule";
-import { ErrorContent } from "~/components/errors";
 import { Spinner } from "~/components/shared/spinner";
 import { db } from "~/database/db.server";
 import { useDisabled } from "~/hooks/use-disabled";
-import {
-  getKioskClosedDays,
-  getKioskConfig,
-  getKioskPromos,
-  splitKioskNews,
-} from "~/modules/big-kiosk-content/service.server";
-import { DEFAULT_MEMBERSHIP_SIGNUP_URL } from "~/modules/big-kiosk-content/shared";
-import type { KioskClosedDays } from "~/modules/big-kiosk-content/shared";
+import { loadKioskBoard } from "~/modules/big-kiosk-content/board.server";
+import { formatPromoWhen } from "~/modules/big-kiosk-content/shared";
+import type {
+  KioskBoardPromo,
+  KioskClosedDays,
+} from "~/modules/big-kiosk-content/shared";
 import { resolveReservationCustodian } from "~/modules/big-member-directory/service.server";
 import { neonCustodianIdForEmail } from "~/modules/big-member-directory/shared";
 import {
@@ -71,8 +90,6 @@ import {
 import {
   createRoomReservation,
   findOrgMemberByEmail,
-  getRoomsWithSchedule,
-  getWeekAheadDigest,
 } from "~/modules/big-room-booking/service.server";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
 import { getClientHint, getHints } from "~/utils/client-hints";
@@ -101,17 +118,6 @@ const DURATIONS = [
 const ALLOWED_DURATION_MINUTES: number[] = DURATIONS.map((d) => d.minutes);
 
 /**
- * How often the board re-fetches its data.
- *
- * 30s, not 60s: this is a wall display people walk up to and trust. A booking
- * made from a phone (or from this very kiosk) taking up to a minute to appear
- * reads as "the board is wrong", and someone can walk up and tap a slot that was
- * taken 50 seconds ago. The loader is read-only and cheap, and there is exactly
- * one wallboard, so polling twice as often costs nothing that matters.
- */
-const REFRESH_INTERVAL_MS = 30_000;
-
-/**
  * Loads the anonymized board data. Numbers and time windows only — no
  * booking/member names ever reach this (public) screen.
  */
@@ -129,61 +135,31 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       action: PermissionAction.read,
     });
 
-    const timeZone = getHints(request).timeZone;
-    const [rooms, digest, promos, config, closedDays] = await Promise.all([
-      getRoomsWithSchedule({ organizationId, horizonDays: 7 }),
-      getWeekAheadDigest({ organizationId, timeZone }),
-      getKioskPromos({ organizationId }),
-      getKioskConfig({ organizationId }),
-      getKioskClosedDays({ organizationId }),
-    ]);
+    // Loaded section by section: a failing query yields a placeholder for that
+    // section instead of an error page for the whole wall (see board.server).
+    const board = await loadKioskBoard({
+      organizationId,
+      organizationName: currentOrganization.name,
+      timeZone: getHints(request).timeZone,
+      buildId: context.appVersion,
+    });
 
-    return data(
-      payload({
-        organizationName: currentOrganization.name,
-        rooms,
-        // Counts only — the digest itself carries names and must not be sent.
-        todayCounts: {
-          departures: digest.days[0]?.departures.length ?? 0,
-          returns: digest.days[0]?.returns.length ?? 0,
-        },
-        weekCounts: digest.days.map((day) => ({
-          date: day.date,
-          roomBookings: day.roomBookings.length,
-        })),
-        // Admin-managed wall content (Settings → Kiosk). Tight-mapped: only
-        // what the public display renders.
-        promos: promos.map((promo) => ({
-          id: promo.id,
-          title: promo.title,
-          eventDate: promo.eventDate,
-          linkUrl: promo.linkUrl,
-          imageUrl: promo.imageUrl,
-        })),
-        // The membership card needs a QR target; without a URL it stays off.
-        membership: config?.membershipSignupUrl
-          ? {
-              headline: config.membershipHeadline,
-              blurb: config.membershipBlurb,
-              signupUrl: config.membershipSignupUrl,
-            }
-          : null,
-        // Admin-authored news lines for the top banner (empty = hidden).
-        newsMessages: splitKioskNews(config?.newsMessages),
-        closedDays,
-        // Where the walk-up "must be a member to book" QR points — the BIG
-        // membership FORM, matching the same link in MEMBERSHIP_REQUIRED_MESSAGE
-        // (the /reserve portal gate). Kept distinct from the wall's admin-editable
-        // "become a member" marketing card (`membership` above) so this
-        // conversion funnel always lands on the real sign-up form.
-        membershipSignupUrl: DEFAULT_MEMBERSHIP_SIGNUP_URL,
-      })
-    );
+    return data(payload(board));
   } catch (cause) {
     const reason = makeShelfError(cause, { userId });
     throw data(error(reason), { status: reason.status });
   }
 }
+
+/**
+ * The router must never re-run this route's loader by itself.
+ *
+ * By default a finished fetcher submission (the walk-up booking) revalidates
+ * every loader on the page, and a loader that fails during THAT unmounts the
+ * board in favour of the error boundary. The board refreshes itself through
+ * `useKioskBoard` instead, where a failure is survivable.
+ */
+export const shouldRevalidate = () => false;
 
 /** Walk-up booking submission schema. */
 const WalkUpSchema = z.object({
@@ -405,18 +381,7 @@ export default function KioskPage() {
 
 /** The live board: clock, timeline, rail, promo strip, booking sheet. */
 function KioskBoard() {
-  const {
-    organizationName,
-    rooms,
-    todayCounts,
-    weekCounts,
-    promos,
-    membership,
-    newsMessages,
-    closedDays,
-    membershipSignupUrl,
-  } = useLoaderData<typeof loader>();
-  const revalidator = useRevalidator();
+  const initialBoard = useLoaderData<typeof loader>();
   const [now, setNow] = useState(() => DateTime.now());
   // Which day the timeline board shows. Defaults to today; the "Next 7 days"
   // picker changes it so people can book future days from the wall.
@@ -428,22 +393,43 @@ function KioskBoard() {
     slotStart: DateTime;
   } | null>(null);
 
-  const isTodaySelected = selectedDay.hasSame(now, "day");
+  // The data on screen. Refreshed by the board itself (never the router), and
+  // held still while a booking sheet is open so the schedule can't shift
+  // under someone halfway through reserving a slot.
+  const { board, lastSyncedAt, refresh } = useKioskBoard(
+    initialBoard,
+    sheet !== null
+  );
+  const {
+    organizationName,
+    rooms,
+    todayCounts,
+    weekCounts,
+    promos,
+    membership,
+    newsMessages,
+    closedDays,
+    membershipSignupUrl,
+  } = board;
 
-  // Live clock (1s) + data refresh (60s, skipped while a booking is open so
-  // a revalidation never yanks the sheet's room object out from under it).
+  const isTodaySelected = selectedDay.hasSame(now, "day");
+  const todayKey = now.toFormat("yyyy-MM-dd");
+  // Only said once the wall has been unable to refresh for a while; an
+  // ordinary missed poll is invisible.
+  const isStale = now.toMillis() - lastSyncedAt > STALE_AFTER_MS;
+
+  // Live clock (1s).
   useEffect(() => {
     const clock = setInterval(() => setNow(DateTime.now()), 1000);
     return () => clearInterval(clock);
   }, []);
+
+  // The board has stayed up for a minute, so whatever sent the wall to the
+  // recovery screen is over: let the next incident start from a short retry.
   useEffect(() => {
-    const refresh = setInterval(() => {
-      if (!document.hidden && sheet === null) {
-        void revalidator.revalidate();
-      }
-    }, REFRESH_INTERVAL_MS);
-    return () => clearInterval(refresh);
-  }, [revalidator, sheet]);
+    const settled = setTimeout(clearKioskRecoveryAttempts, 60_000);
+    return () => clearTimeout(settled);
+  }, []);
 
   const openSheet = useCallback(
     (room: ClientRoomSchedule, slotStart: DateTime) => {
@@ -461,8 +447,8 @@ function KioskBoard() {
   const closeSheet = useCallback(() => {
     setSheet(null);
     // Pull fresh data so a just-made booking appears immediately.
-    void revalidator.revalidate();
-  }, [revalidator]);
+    void refresh();
+  }, [refresh]);
 
   // Bottom row holds Book-equipment + (optional) Membership + Equipment-today.
   const bottomCardCount = 2 + (membership ? 1 : 0);
@@ -497,25 +483,38 @@ function KioskBoard() {
           <p className="mt-1 text-sm text-gray-400">
             {now.toFormat("EEEE, MMMM d")}
           </p>
+          {isStale ? (
+            <p
+              role="status"
+              className="mt-1 text-xs font-medium text-amber-300"
+            >
+              Reconnecting · schedule as of{" "}
+              {DateTime.fromMillis(lastSyncedAt).toFormat("h:mm a")}
+            </p>
+          ) : null}
         </div>
       </header>
 
       {/* News banner — admin-authored updates, rotating (top section) */}
-      <NewsBanner messages={newsMessages} />
+      <SectionBoundary resetKey={newsMessages}>
+        <NewsBanner messages={newsMessages} />
+      </SectionBoundary>
 
       {/* Promo strip — up to three classes/events, top billing */}
-      {promos.length > 0 ? (
-        <div
-          className="grid shrink-0 gap-4 px-8 pb-3"
-          style={{
-            gridTemplateColumns: `repeat(${promos.length}, minmax(0, 1fr))`,
-          }}
-        >
-          {promos.map((promo) => (
-            <PromoCard key={promo.id} promo={promo} />
-          ))}
-        </div>
-      ) : null}
+      <SectionBoundary resetKey={promos}>
+        {promos.length > 0 ? (
+          <div
+            className="grid shrink-0 gap-4 px-8 pb-3"
+            style={{
+              gridTemplateColumns: `repeat(${promos.length}, minmax(0, 1fr))`,
+            }}
+          >
+            {promos.map((promo) => (
+              <PromoCard key={promo.id} promo={promo} todayKey={todayKey} />
+            ))}
+          </div>
+        ) : null}
+      </SectionBoundary>
 
       {/* Body — four quadrants:
           left column  = room schedule (top) over the booking cards (bottom),
@@ -552,23 +551,37 @@ function KioskBoard() {
               ) : null}
             </div>
             <HourAxis />
-            {rooms.length === 0 ? (
-              <p className="mt-6 text-gray-400">No rooms configured yet.</p>
-            ) : (
-              // Scrolls when there are more rooms than fit, so the timeline is
-              // never cut off by the cards below and rows never overlap.
-              <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
-                {rooms.map((room) => (
-                  <RoomTimelineRow
-                    key={room.id}
-                    room={room}
-                    selectedDay={selectedDay}
-                    now={now}
-                    onSlotTap={openSheet}
-                  />
-                ))}
-              </div>
-            )}
+            <SectionBoundary
+              resetKey={rooms}
+              fallback={
+                <p className="mt-6 flex-1 text-gray-400">
+                  Refreshing the schedule…
+                </p>
+              }
+            >
+              {rooms.length === 0 ? (
+                <p className="mt-6 flex-1 text-gray-400">
+                  {/* An empty list from a failed load is not "no rooms". */}
+                  {board.failedSections.includes("rooms")
+                    ? "Loading the schedule…"
+                    : "No rooms configured yet."}
+                </p>
+              ) : (
+                // Scrolls when there are more rooms than fit, so the timeline
+                // is never cut off by the cards below and rows never overlap.
+                <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+                  {rooms.map((room) => (
+                    <RoomTimelineRow
+                      key={room.id}
+                      room={room}
+                      selectedDay={selectedDay}
+                      now={now}
+                      onSlotTap={openSheet}
+                    />
+                  ))}
+                </div>
+              )}
+            </SectionBoundary>
             <p className="mt-2 shrink-0 text-center text-sm text-gray-500">
               Tap any open slot to reserve it on the spot
             </p>
@@ -583,24 +596,36 @@ function KioskBoard() {
             }}
           >
             <BookEquipmentCard />
-            {membership ? <MembershipCard membership={membership} /> : null}
+            {membership ? (
+              <SectionBoundary
+                resetKey={membership}
+                // Keeps the grid's column count honest if the card fails.
+                fallback={<div aria-hidden />}
+              >
+                <MembershipCard membership={membership} />
+              </SectionBoundary>
+            ) : null}
             <EquipmentTodayCard todayCounts={todayCounts} />
           </div>
         </div>
 
         {/* Right column — day picker (top) + closed-days calendar (bottom) */}
         <div className="flex min-h-0 w-[300px] shrink-0 flex-col gap-4">
-          <WeekAtAGlance
-            weekCounts={weekCounts}
-            selectedDay={selectedDay}
-            now={now}
-            onSelectDay={setSelectedDay}
-          />
-          <ClosedDatesCalendar
-            closedDays={closedDays}
-            now={now}
-            className="min-h-0 flex-1 overflow-y-auto"
-          />
+          <SectionBoundary resetKey={weekCounts}>
+            <WeekAtAGlance
+              weekCounts={weekCounts}
+              selectedDay={selectedDay}
+              now={now}
+              onSelectDay={setSelectedDay}
+            />
+          </SectionBoundary>
+          <SectionBoundary resetKey={closedDays}>
+            <ClosedDatesCalendar
+              closedDays={closedDays}
+              now={now}
+              className="min-h-0 flex-1 overflow-y-auto"
+            />
+          </SectionBoundary>
         </div>
       </div>
 
@@ -1064,21 +1089,21 @@ function NewsBanner({ messages }: { messages: string[] }) {
 }
 
 /**
- * One class/event promo card on the bottom strip: the uploaded image with a
- * dark scrim, the title + date, and a QR code so people sign up on their
+ * One class/event promo card on the top strip: the uploaded image with a dark
+ * scrim, the title + date and hours, and a QR code so people sign up on their
  * phone right from the wall.
  */
 function PromoCard({
   promo,
+  todayKey,
 }: {
-  promo: {
-    id: string;
-    title: string;
-    eventDate: string | Date | null;
-    linkUrl: string;
-    imageUrl: string;
-  };
+  promo: KioskBoardPromo;
+  /** The wall's current day ("yyyy-MM-dd"), so today's event reads "Today". */
+  todayKey: string;
 }) {
+  // Date and hours on one line: "Today · 7 – 9 PM" / "Tuesday, January 12 · 6 – 8 PM".
+  const when = formatPromoWhen({ ...promo, todayKey });
+
   return (
     <div className="relative h-28 overflow-hidden rounded-2xl bg-gray-800">
       <img
@@ -1098,13 +1123,7 @@ function PromoCard({
           <p className="mt-0.5 line-clamp-2 text-lg font-semibold leading-tight">
             {promo.title}
           </p>
-          {promo.eventDate ? (
-            <p className="mt-0.5 text-sm text-gray-200">
-              {/* Stored as UTC midnight of the picked date — format in UTC so
-                  the calendar date never shifts across timezones. */}
-              {toDT(promo.eventDate).toUTC().toFormat("EEEE, MMMM d")}
-            </p>
-          ) : null}
+          {when ? <p className="mt-0.5 text-sm text-gray-200">{when}</p> : null}
         </div>
         <div className="flex shrink-0 flex-col items-center gap-1">
           <QRImage
@@ -1575,4 +1594,8 @@ function WalkUpBookingSheet({
   );
 }
 
-export const ErrorBoundary = () => <ErrorContent />;
+/**
+ * Never the app's standard error page — see {@link KioskRecoveryScreen}: this
+ * screen has nobody in front of it to press "Reload".
+ */
+export const ErrorBoundary = KioskRecoveryScreen;

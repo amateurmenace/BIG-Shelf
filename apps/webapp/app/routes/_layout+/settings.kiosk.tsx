@@ -4,8 +4,8 @@
  * BIG-only. The content-management page for the public `/kiosk` wallboard:
  * - **News & announcements** — short lines shown in the wallboard's top
  *   banner, one message per line; the kiosk rotates through them.
- * - **Class & event promos** — up to three cards (image + title + date +
- *   sign-up link). The wallboard renders each with a QR code so visitors sign
+ * - **Class & event promos** — up to three cards (image + title + date and
+ *   hours + sign-up link). The wallboard renders each with a QR code so visitors sign
  *   up on their phone.
  * - **Membership sign-up card** — the welcoming "become a member" panel:
  *   headline, blurb, and the sign-up URL its QR code points at. The card
@@ -44,6 +44,7 @@ import {
 // so they must not come from the .server module (vite excludes it from the
 // client bundle and the route would fail to load).
 import {
+  formatPromoTimeRange,
   KioskMembershipSchema,
   KioskNewsSchema,
   MAX_KIOSK_NEWS,
@@ -365,6 +366,12 @@ export default function KioskSettingsPage() {
                           day: "numeric",
                         })} · `
                       : ""}
+                    {promo.eventStartTime
+                      ? `${formatPromoTimeRange(
+                          promo.eventStartTime,
+                          promo.eventEndTime
+                        )} · `
+                      : ""}
                     {promo.linkUrl}
                   </p>
                 </div>
@@ -406,6 +413,17 @@ export default function KioskSettingsPage() {
                 label="Event date (optional)"
                 type="date"
                 name="eventDate"
+              />
+              {/* The event's hours, shown beside the date ("7 – 9 PM"). */}
+              <Input
+                label="Starts at (optional)"
+                type="time"
+                name="eventStartTime"
+              />
+              <Input
+                label="Ends at (optional)"
+                type="time"
+                name="eventEndTime"
               />
             </div>
             <Input

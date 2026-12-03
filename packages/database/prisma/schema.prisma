@@ -2539,6 +2539,11 @@ model KioskPromo {
   title String
   /// Optional class/event date rendered on the card.
   eventDate DateTime?
+  /// Optional wall-clock start / end of the event ("HH:mm", 24h), shown beside
+  /// the date ("7 – 9 PM"). Plain strings, like the date is a plain calendar
+  /// day: an event's hours are the same for every viewer, so no timezone.
+  eventStartTime String?
+  eventEndTime   String?
   /// External sign-up URL — encoded into the card's QR code.
   linkUrl String
   /// Public URL of the uploaded promo image (Supabase public bucket)…

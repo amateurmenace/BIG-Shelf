@@ -191,6 +191,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           id: promo.id,
           title: promo.title,
           eventDate: promo.eventDate,
+          eventStartTime: promo.eventStartTime,
+          eventEndTime: promo.eventEndTime,
           linkUrl: promo.linkUrl,
           imageUrl: promo.imageUrl,
         })),

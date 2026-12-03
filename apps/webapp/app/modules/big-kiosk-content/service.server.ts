@@ -39,7 +39,7 @@ import {
 } from "~/utils/constants";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { parseFileFormData } from "~/utils/storage.server";
-import { MAX_KIOSK_PROMOS, splitKioskNews } from "./shared";
+import { MAX_KIOSK_PROMOS, PROMO_TIME_PATTERN, splitKioskNews } from "./shared";
 import type { KioskClosedDays } from "./shared";
 
 const label = "Kiosk" as const;
@@ -48,26 +48,46 @@ const label = "Kiosk" as const;
 export { MAX_KIOSK_PROMOS, splitKioskNews };
 export type { KioskClosedDays };
 
+/**
+ * An optional `<input type="time">` field: "HH:mm", or empty for "no time".
+ */
+const optionalPromoTime = z
+  .string()
+  .trim()
+  .optional()
+  .transform((value) => (value ? value : null))
+  .refine((value) => value === null || PROMO_TIME_PATTERN.test(value), {
+    message: "Enter the time as hours and minutes",
+  });
+
 /** Validates the promo form fields (parsed alongside the uploaded image). */
-const PromoSchema = z.object({
-  title: z.string().trim().min(2, "Give the promo a title"),
-  linkUrl: z
-    .string()
-    .trim()
-    .url("Enter the full sign-up link, starting with https://")
-    .refine((url) => url.startsWith("http"), {
-      message: "Enter the full sign-up link, starting with https://",
-    }),
-  // <input type="date"> wire format; empty means "no date on the card".
-  eventDate: z
-    .string()
-    .trim()
-    .optional()
-    .transform((value) => (value ? value : null))
-    .refine((value) => value === null || /^\d{4}-\d{2}-\d{2}$/.test(value), {
-      message: "Enter the event date as a calendar date",
-    }),
-});
+const PromoSchema = z
+  .object({
+    title: z.string().trim().min(2, "Give the promo a title"),
+    linkUrl: z
+      .string()
+      .trim()
+      .url("Enter the full sign-up link, starting with https://")
+      .refine((url) => url.startsWith("http"), {
+        message: "Enter the full sign-up link, starting with https://",
+      }),
+    // <input type="date"> wire format; empty means "no date on the card".
+    eventDate: z
+      .string()
+      .trim()
+      .optional()
+      .transform((value) => (value ? value : null))
+      .refine((value) => value === null || /^\d{4}-\d{2}-\d{2}$/.test(value), {
+        message: "Enter the event date as a calendar date",
+      }),
+    eventStartTime: optionalPromoTime,
+    eventEndTime: optionalPromoTime,
+  })
+  // An end with no start has nothing to be the end of ("– 9 PM").
+  .refine((promo) => !promo.eventEndTime || promo.eventStartTime, {
+    message: "Add a start time, or clear the end time",
+    path: ["eventStartTime"],
+  });
 
 /**
  * Lists the org's promo cards, display-ordered, capped at
@@ -101,7 +121,9 @@ export async function getKioskPromos({
  * BEFORE the upload so we never orphan a file for a doomed submission).
  *
  * `eventDate` is stored as UTC midnight of the picked calendar date; readers
- * must format it as an absolute date (UTC), never in a local zone.
+ * must format it as an absolute date (UTC), never in a local zone. The
+ * optional start/end hours are stored as plain "HH:mm" wall-clock strings for
+ * the same reason — see `formatPromoWhen`, which renders both.
  *
  * @throws {ShelfError} 400 on validation/limit failures, 500 on upload/db errors
  */
@@ -145,6 +167,8 @@ export async function createKioskPromoFromRequest({
       title: formData.get("title"),
       linkUrl: formData.get("linkUrl"),
       eventDate: formData.get("eventDate") ?? undefined,
+      eventStartTime: formData.get("eventStartTime") ?? undefined,
+      eventEndTime: formData.get("eventEndTime") ?? undefined,
     });
     if (!parsed.success) {
       throw new ShelfError({
@@ -180,6 +204,8 @@ export async function createKioskPromoFromRequest({
         eventDate: parsed.data.eventDate
           ? new Date(`${parsed.data.eventDate}T00:00:00.000Z`)
           : null,
+        eventStartTime: parsed.data.eventStartTime,
+        eventEndTime: parsed.data.eventEndTime,
         imageUrl,
         imagePath,
         sortOrder: existingCount,

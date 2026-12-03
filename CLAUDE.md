@@ -106,10 +106,33 @@ additions on top of upstream's changes.
   tappable "Next 7 days" day-picker (top-right, drives which day the timeline
   shows so people can book ahead) over the closed-days calendar (bottom-right);
   news banner + promo strip across the top; BIG Shelf logo on a white chip in
-  the masthead. Additive: `app/modules/big-kiosk-content/`
+  the masthead. Promos may carry the event's hours as well as its day
+  (`eventStartTime` / `eventEndTime`, plain "HH:mm" strings; `formatPromoWhen`
+  renders "Today · 7 – 9 PM"). Additive: `app/modules/big-kiosk-content/`
   (`service.server.ts` + client-safe `shared.ts` — route components must
   import constants/schemas from `shared`, never from the `.server` file, or
   vite rejects the client bundle). Core edit: the settings tab list.
+  **The wall is UNATTENDED, so it must never dead-end** (learned in December
+  2026: it kept ending up on the app's error page until staff reloaded it).
+  It refreshed by revalidating its route loader every 30s, and ONE failed
+  request unmounts the page for the error boundary — taking the polling with
+  it, so it never recovered. Now: (1) the board polls
+  `api+/big-kiosk-board.ts` with a plain `fetch` (`useKioskBoard`) and keeps
+  the last good snapshot through any failure — never `useRevalidator`, and the
+  route exports `shouldRevalidate = () => false` so a fetcher submission can't
+  re-run the loader either; (2) `loadKioskBoard` (`board.server.ts`) loads each
+  section on its own with one retry and never throws — a failed section is
+  listed in `failedSections` and `mergeKioskBoard` keeps what was on screen;
+  (3) admin-content sections render inside `SectionBoundary`; (4) the route's
+  `ErrorBoundary` is `KioskRecoveryScreen`, which reloads the wall by itself
+  once the server answers (with back-off), not the standard error page;
+  (5) the board reloads itself onto a new build after a deploy. Client pieces
+  live in `app/components/big/kiosk/`. Related core edit: `protect` /
+  `refreshSession` in `server/middleware.ts` used to DESTROY the session on any
+  failed check, so one dropped DB connection signed the wall out;
+  `getSessionValidity` (valid / invalid / unknown) and `isTransientAuthFailure`
+  in `auth/service.server.ts` now tell "revoked" from "couldn't ask" — unknown
+  is a retryable 503 that leaves the session alone.
 - **Neon CRM integration + multi-path auth** — Neon CRM is the source of truth
   for WHO is an active member, mirrored into a local allowlist table
   (`NeonAllowlistMember`) by the admin "Sync members from Neon" action (and a
