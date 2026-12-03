@@ -34,6 +34,7 @@ function board(overrides: Partial<KioskBoardData> = {}): KioskBoardData {
 /** A promo card with the given title. */
 function promo(title: string) {
   return {
+    kind: "event" as const,
     id: title,
     title,
     eventDate: null,

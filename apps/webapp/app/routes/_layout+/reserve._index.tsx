@@ -50,7 +50,7 @@ import { useSearchParams } from "~/hooks/search-params";
 import {
   getKioskClosedDays,
   getKioskConfig,
-  getKioskPromos,
+  getWallPromos,
   splitKioskNews,
 } from "~/modules/big-kiosk-content/service.server";
 import {
@@ -157,7 +157,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       getRoomsWithSchedule({ organizationId, horizonDays: 7 }),
       getMemberWaitlist({ organizationId, userId }),
       // The kiosk's admin-managed content, shared with the member dashboard.
-      getKioskPromos({ organizationId }),
+      // Promos follow the wall's rule: staff-entered events first, free slots
+      // filled by the next Select Board / School Committee meetings.
+      getWallPromos({
+        organizationId,
+        timeZone: getHints(request).timeZone,
+      }),
       getKioskConfig({ organizationId }),
       getKioskClosedDays({ organizationId }),
     ]);
@@ -186,16 +191,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         freeNowCount,
         waitlistCount,
         roomEvents: roomAvailability.events,
-        // Tight-mapped: only what the promo cards render.
-        promos: promos.map((promo) => ({
-          id: promo.id,
-          title: promo.title,
-          eventDate: promo.eventDate,
-          eventStartTime: promo.eventStartTime,
-          eventEndTime: promo.eventEndTime,
-          linkUrl: promo.linkUrl,
-          imageUrl: promo.imageUrl,
-        })),
+        // Already tight-mapped: only what the promo cards render.
+        promos,
         newsMessages: splitKioskNews(kioskConfig?.newsMessages),
         closedDays,
       })
@@ -421,11 +418,13 @@ export default function MemberHomeDashboard() {
           ) : null}
         </div>
 
-        {/* Classes & events — the kiosk promos as tappable sign-up links */}
+        {/* Events & meetings — the wall's promo strip as tappable links:
+            staff-entered classes/events, plus the next government meetings
+            BIG covers in any slot left free. */}
         {promos.length > 0 ? (
           <div>
             <h2 className="mb-3 text-sm font-semibold text-gray-900">
-              Classes &amp; events
+              Events &amp; meetings
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {promos.map((promo) => (

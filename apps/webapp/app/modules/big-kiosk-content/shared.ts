@@ -241,8 +241,41 @@ const BOARD_SECTION_FIELDS = {
   closedDays: ["closedDays"],
 } as const satisfies Record<KioskBoardSection, readonly string[]>;
 
+/**
+ * A town government body whose regular meetings BIG broadcasts. These fill the
+ * wall's promo slots when staff have not entered enough events of their own.
+ */
+export type GovernmentBody = "select-board" | "school-committee";
+
+/** An upcoming government meeting, normalized from the town's public feed. */
+export type GovernmentMeeting = {
+  /** The feed's own event id (stable; also the card's key). */
+  id: string;
+  body: GovernmentBody;
+  /** e.g. "Select Board Regular Meeting". */
+  title: string;
+  /** The meeting's calendar day in Brookline, "yyyy-MM-dd". */
+  date: string;
+  /** Wall-clock start in Brookline, "HH:mm". */
+  startTime: string;
+  /** The meeting's public page (agenda, files, video). */
+  url: string;
+};
+
+/** The backdrop each body's auto-filled card uses (static, shipped with the app). */
+const GOVERNMENT_BODY_IMAGES: Record<GovernmentBody, string> = {
+  "select-board": "/static/images/big/kiosk/select-board.jpg",
+  "school-committee": "/static/images/big/kiosk/school-committee.jpg",
+};
+
 /** A promo card as the wallboard receives it (tight-mapped, public-safe). */
 export type KioskBoardPromo = {
+  /**
+   * `event` — a class, fundraiser or other event staff entered in the Kiosk
+   * CMS (the QR is a sign-up link). `meeting` — a government meeting filled in
+   * automatically because a slot was free (the QR opens its agenda page).
+   */
+  kind: "event" | "meeting";
   id: string;
   title: string;
   eventDate: string | Date | null;
@@ -251,6 +284,73 @@ export type KioskBoardPromo = {
   linkUrl: string;
   imageUrl: string;
 };
+
+/**
+ * True when a staff-entered promo's day is over, so it should come off the
+ * wall. A promo with no date never ends — it stays until staff remove it.
+ *
+ * @param eventDate - The promo's stored date (UTC midnight of its calendar day)
+ * @param todayKey - The viewer's current day, "yyyy-MM-dd"
+ */
+export function isPromoEnded(
+  eventDate: string | Date | null,
+  todayKey: string
+): boolean {
+  if (!eventDate) return false;
+  const day =
+    typeof eventDate === "string"
+      ? DateTime.fromISO(eventDate, { zone: "utc" })
+      : DateTime.fromJSDate(eventDate, { zone: "utc" });
+  // "yyyy-MM-dd" keys compare correctly as strings.
+  return day.isValid && day.toFormat("yyyy-MM-dd") < todayKey;
+}
+
+/**
+ * THE RULE for what the wall's promo strip shows: staff-entered events first,
+ * and any slot they leave free is filled with the next government meetings BIG
+ * covers (Select Board / School Committee), soonest first.
+ *
+ * "Free" includes a slot whose event is over: a promo dated before today drops
+ * off by itself, so the strip never advertises last month's class — the next
+ * meeting takes its place until staff add something new.
+ *
+ * @param args.promos - The org's staff-entered promos, already display-ordered
+ * @param args.meetings - Upcoming meetings, soonest first (may be empty — the
+ *   strip then simply shows fewer cards)
+ * @param args.todayKey - The viewer's current day, "yyyy-MM-dd"
+ * @returns At most {@link MAX_KIOSK_PROMOS} cards, events before meetings
+ */
+export function fillPromoSlots({
+  promos,
+  meetings,
+  todayKey,
+}: {
+  promos: Omit<KioskBoardPromo, "kind">[];
+  meetings: GovernmentMeeting[];
+  todayKey: string;
+}): KioskBoardPromo[] {
+  const events: KioskBoardPromo[] = promos
+    .filter((promo) => !isPromoEnded(promo.eventDate, todayKey))
+    .slice(0, MAX_KIOSK_PROMOS)
+    .map((promo) => ({ ...promo, kind: "event" }));
+
+  const fillers: KioskBoardPromo[] = meetings
+    .slice(0, MAX_KIOSK_PROMOS - events.length)
+    .map((meeting) => ({
+      kind: "meeting",
+      // Namespaced so a feed id can never collide with a promo's cuid.
+      id: `meeting-${meeting.id}`,
+      title: meeting.title,
+      // Same convention as a staff-entered promo: UTC midnight of the day.
+      eventDate: `${meeting.date}T00:00:00.000Z`,
+      eventStartTime: meeting.startTime,
+      eventEndTime: null,
+      linkUrl: meeting.url,
+      imageUrl: GOVERNMENT_BODY_IMAGES[meeting.body],
+    }));
+
+  return [...events, ...fillers];
+}
 
 /**
  * Everything the wallboard renders. Anonymized by construction: counts and

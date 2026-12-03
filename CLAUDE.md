@@ -108,7 +108,20 @@ additions on top of upstream's changes.
   news banner + promo strip across the top; BIG Shelf logo on a white chip in
   the masthead. Promos may carry the event's hours as well as its day
   (`eventStartTime` / `eventEndTime`, plain "HH:mm" strings; `formatPromoWhen`
-  renders "Today · 7 – 9 PM"). Additive: `app/modules/big-kiosk-content/`
+  renders "Today · 7 – 9 PM"). **Promo-slot rule** (`fillPromoSlots`, used by
+  the wall AND the member dashboard via `getWallPromos`): staff-entered events
+  come first; any of the three slots left free — or freed because an event's
+  day has passed (`isPromoEnded`; the row stays in the CMS, marked "Ended") —
+  is filled with the next REGULAR Select Board / School Committee meetings,
+  the ones BIG broadcasts (`kind: "meeting"`, "Live on BIG", QR → the agenda
+  page). They come from the town's public CivicClerk feed
+  (`government-meetings.server.ts`; categories 26 and 87, names containing
+  "Regular Meeting" — work sessions, hearings and subcommittees are skipped).
+  That feed is a cache, never an oracle: 30-minute in-memory cache, last good
+  list served while it is down, `[]` (fewer cards, never an error) if it has
+  never answered. Its times are Brookline WALL-CLOCK despite a "Z" suffix —
+  never convert them from UTC. Static card backdrops live in
+  `public/static/images/big/kiosk/`. Additive: `app/modules/big-kiosk-content/`
   (`service.server.ts` + client-safe `shared.ts` — route components must
   import constants/schemas from `shared`, never from the `.server` file, or
   vite rejects the client bundle). Core edit: the settings tab list.

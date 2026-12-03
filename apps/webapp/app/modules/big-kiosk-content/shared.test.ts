@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  fillPromoSlots,
   formatPromoTimeRange,
   formatPromoWhen,
+  isPromoEnded,
   mergeKioskBoard,
 } from "./shared";
-import type { KioskBoardData } from "./shared";
+import type { GovernmentMeeting, KioskBoardData } from "./shared";
 
 /** A healthy board snapshot; tests override the parts they care about. */
 function board(overrides: Partial<KioskBoardData> = {}): KioskBoardData {
@@ -31,6 +33,7 @@ function board(overrides: Partial<KioskBoardData> = {}): KioskBoardData {
 /** A promo card with the given title. */
 function promo(title: string) {
   return {
+    kind: "event" as const,
     id: title,
     title,
     eventDate: null,
@@ -152,5 +155,143 @@ describe("mergeKioskBoard", () => {
     );
 
     expect(merged.failedSections).toEqual(["rooms"]);
+  });
+});
+
+/** A staff-entered promo row, as the service hands it to `fillPromoSlots`. */
+function staffPromo(title: string, eventDate: string | null) {
+  return {
+    id: title,
+    title,
+    eventDate,
+    eventStartTime: null,
+    eventEndTime: null,
+    linkUrl: "https://example.com/event",
+    imageUrl: "https://example.com/event.png",
+  };
+}
+
+const schoolCommittee: GovernmentMeeting = {
+  id: "16522",
+  body: "school-committee",
+  title: "School Committee Regular Meeting",
+  date: "2026-12-16",
+  startTime: "18:00",
+  url: "https://example.com/event/16522/overview",
+};
+const selectBoard: GovernmentMeeting = {
+  id: "16722",
+  body: "select-board",
+  title: "Select Board Regular Meeting",
+  date: "2026-12-22",
+  startTime: "17:30",
+  url: "https://example.com/event/16722/overview",
+};
+const januarySelectBoard: GovernmentMeeting = {
+  ...selectBoard,
+  id: "16724",
+  date: "2027-01-05",
+};
+const meetings = [schoolCommittee, selectBoard, januarySelectBoard];
+
+describe("isPromoEnded", () => {
+  it("ends a promo the day after its date, not on the day", () => {
+    const afterparty = "2026-12-03T00:00:00.000Z";
+
+    expect(isPromoEnded(afterparty, "2026-12-03")).toBe(false);
+    expect(isPromoEnded(afterparty, "2026-12-04")).toBe(true);
+  });
+
+  it("never ends a promo that has no date", () => {
+    expect(isPromoEnded(null, "2030-01-01")).toBe(false);
+  });
+});
+
+describe("fillPromoSlots", () => {
+  it("fills the slots staff left free with the next meetings, soonest first", () => {
+    const cards = fillPromoSlots({
+      promos: [
+        staffPromo("Town Meeting Afterparty", "2026-12-03T00:00:00.000Z"),
+      ],
+      meetings,
+      todayKey: "2026-12-03",
+    });
+
+    expect(cards.map((card) => [card.kind, card.title])).toEqual([
+      ["event", "Town Meeting Afterparty"],
+      ["meeting", "School Committee Regular Meeting"],
+      ["meeting", "Select Board Regular Meeting"],
+    ]);
+  });
+
+  it("shows only meetings when staff have entered nothing", () => {
+    const cards = fillPromoSlots({
+      promos: [],
+      meetings,
+      todayKey: "2026-12-03",
+    });
+
+    expect(cards.map((card) => card.kind)).toEqual([
+      "meeting",
+      "meeting",
+      "meeting",
+    ]);
+  });
+
+  it("gives a finished event's slot to the next meeting", () => {
+    const cards = fillPromoSlots({
+      promos: [
+        staffPromo("Town Meeting Afterparty", "2026-12-03T00:00:00.000Z"),
+      ],
+      meetings,
+      // The morning after.
+      todayKey: "2026-12-04",
+    });
+
+    expect(cards.map((card) => card.title)).toEqual([
+      "School Committee Regular Meeting",
+      "Select Board Regular Meeting",
+      "Select Board Regular Meeting",
+    ]);
+  });
+
+  it("never bumps a staff-entered event for a meeting", () => {
+    const cards = fillPromoSlots({
+      promos: [
+        staffPromo("Fundraiser", "2026-12-10T00:00:00.000Z"),
+        staffPromo("Podcasting class", "2027-01-12T00:00:00.000Z"),
+        staffPromo("Open house", null),
+      ],
+      meetings,
+      todayKey: "2026-12-03",
+    });
+
+    expect(cards.map((card) => card.kind)).toEqual(["event", "event", "event"]);
+  });
+
+  it("turns a meeting into a card with its day, start time and agenda link", () => {
+    const [card] = fillPromoSlots({
+      promos: [],
+      meetings: [schoolCommittee],
+      todayKey: "2026-12-03",
+    });
+
+    expect(card).toEqual({
+      kind: "meeting",
+      id: "meeting-16522",
+      title: "School Committee Regular Meeting",
+      eventDate: "2026-12-16T00:00:00.000Z",
+      eventStartTime: "18:00",
+      eventEndTime: null,
+      linkUrl: "https://example.com/event/16522/overview",
+      imageUrl: "/static/images/big/kiosk/school-committee.jpg",
+    });
+    expect(formatPromoWhen(card)).toBe("Wednesday, December 16 · 6 PM");
+  });
+
+  it("shows fewer cards, not an error, when the feed has nothing", () => {
+    expect(
+      fillPromoSlots({ promos: [], meetings: [], todayKey: "2026-12-03" })
+    ).toEqual([]);
   });
 });

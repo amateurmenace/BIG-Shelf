@@ -6,7 +6,9 @@
  *   banner, one message per line; the kiosk rotates through them.
  * - **Class & event promos** — up to three cards (image + title + date and
  *   hours + sign-up link). The wallboard renders each with a QR code so visitors sign
- *   up on their phone.
+ *   up on their phone. Any slot left free — or freed when an event's day has
+ *   passed — is filled automatically with the next Select Board / School
+ *   Committee meetings BIG covers; the page previews which.
  * - **Membership sign-up card** — the welcoming "become a member" panel:
  *   headline, blurb, and the sign-up URL its QR code points at. The card
  *   shows on the wall only once a URL is set.
@@ -21,6 +23,7 @@
  * @see {@link file://./../../modules/big-kiosk-content/service.server.ts}
  * @see {@link file://./../kiosk.tsx} — the wallboard this feeds
  */
+import { DateTime } from "luxon";
 import type {
   ActionFunctionArgs,
   LoaderFunctionArgs,
@@ -31,6 +34,7 @@ import { z } from "zod";
 import Input from "~/components/forms/input";
 import { Button } from "~/components/shared/button";
 import { formatAbsoluteDate } from "~/components/shared/date";
+import { GrayBadge } from "~/components/shared/gray-badge";
 import { useDisabled } from "~/hooks/use-disabled";
 import {
   createKioskPromoFromRequest,
@@ -38,6 +42,7 @@ import {
   getKioskClosedDays,
   getKioskConfig,
   getKioskPromos,
+  getWallPromos,
   upsertKioskConfig,
 } from "~/modules/big-kiosk-content/service.server";
 // From the client-safe shared file: the component itself renders with these,
@@ -45,12 +50,15 @@ import {
 // client bundle and the route would fail to load).
 import {
   formatPromoTimeRange,
+  formatPromoWhen,
+  isPromoEnded,
   KioskMembershipSchema,
   KioskNewsSchema,
   MAX_KIOSK_NEWS,
   MAX_KIOSK_PROMOS,
 } from "~/modules/big-kiosk-content/shared";
 import { appendToMetaTitle } from "~/utils/append-to-meta-title";
+import { getHints } from "~/utils/client-hints";
 import { sendNotification } from "~/utils/emitter/send-notification.server";
 import { makeShelfError, ShelfError } from "~/utils/error";
 import { getValidationErrors } from "~/utils/http";
@@ -109,8 +117,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     });
     assertTeamWorkspace(currentOrganization.type);
 
-    const [promos, config, closedDays] = await Promise.all([
+    const timeZone = getHints(request).timeZone;
+    const [promos, wallPromos, config, closedDays] = await Promise.all([
       getKioskPromos({ organizationId }),
+      // What the wall is showing right now, to preview the automatic fill-ins.
+      getWallPromos({ organizationId, timeZone }),
       getKioskConfig({ organizationId }),
       getKioskClosedDays({ organizationId }),
     ]);
@@ -119,6 +130,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       payload({
         header: { title: "Kiosk display" },
         promos,
+        // The admin's own day, computed once here so server and browser agree
+        // on which promos have ended.
+        todayKey: DateTime.now().setZone(timeZone).toFormat("yyyy-MM-dd"),
+        // The government meetings currently filling free slots on the wall.
+        autoMeetings: wallPromos.filter((promo) => promo.kind === "meeting"),
         config,
         closedDays,
       })
@@ -254,7 +270,8 @@ export const handle = {
  * The CMS page: promos manager, membership-card editor, closed-days preview.
  */
 export default function KioskSettingsPage() {
-  const { promos, config, closedDays } = useLoaderData<typeof loader>();
+  const { promos, todayKey, autoMeetings, config, closedDays } =
+    useLoaderData<typeof loader>();
   const actionData = useActionData<DataOrErrorResponse>();
   const disabled = useDisabled();
 
@@ -338,7 +355,9 @@ export default function KioskSettingsPage() {
           <p className="text-xs text-gray-500">
             Up to {MAX_KIOSK_PROMOS} cards on the wallboard, each with a QR code
             visitors scan to sign up. {slotsLeft} slot
-            {slotsLeft === 1 ? "" : "s"} left.
+            {slotsLeft === 1 ? "" : "s"} left. Any slot you leave free — and any
+            event whose day has passed — is filled automatically with the next
+            Select Board and School Committee meetings.
           </p>
         </div>
 
@@ -355,8 +374,11 @@ export default function KioskSettingsPage() {
                   className="h-14 w-24 shrink-0 rounded object-cover"
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-gray-900">
-                    {promo.title}
+                  <p className="flex items-center gap-2 text-sm font-medium text-gray-900">
+                    <span className="truncate">{promo.title}</span>
+                    {isPromoEnded(promo.eventDate, todayKey) ? (
+                      <GrayBadge>Ended · off the wall</GrayBadge>
+                    ) : null}
                   </p>
                   <p className="truncate text-xs text-gray-500">
                     {promo.eventDate
@@ -395,6 +417,24 @@ export default function KioskSettingsPage() {
             No promos yet — add your first class or event below.
           </p>
         )}
+
+        {/* The automatic fill-ins: read-only, so nobody wonders where a card
+            they never created came from. */}
+        {autoMeetings.length > 0 ? (
+          <div className="border-t border-gray-100 bg-gray-50 px-4 py-3 md:px-6">
+            <p className="text-xs font-medium text-gray-700">
+              Filling the free {autoMeetings.length === 1 ? "slot" : "slots"}{" "}
+              automatically
+            </p>
+            <ul className="mt-1 space-y-0.5 text-xs text-gray-600">
+              {autoMeetings.map((meeting) => (
+                <li key={meeting.id}>
+                  {meeting.title} — {formatPromoWhen(meeting)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
 
         {slotsLeft > 0 ? (
           <Form

@@ -1118,7 +1118,8 @@ function PromoCard({
       <div className="relative flex h-full items-center justify-between gap-3 p-4">
         <div className="min-w-0">
           <p className="text-xs font-semibold uppercase tracking-widest text-amber-300">
-            Happening at BIG
+            {/* Regular meetings of both bodies are broadcast live by BIG. */}
+            {promo.kind === "meeting" ? "Live on BIG" : "Happening at BIG"}
           </p>
           <p className="mt-0.5 line-clamp-2 text-lg font-semibold leading-tight">
             {promo.title}
@@ -1128,11 +1129,15 @@ function PromoCard({
         <div className="flex shrink-0 flex-col items-center gap-1">
           <QRImage
             value={promo.linkUrl}
-            alt={`QR code to sign up for ${promo.title}`}
+            alt={
+              promo.kind === "meeting"
+                ? `QR code for the agenda of ${promo.title}`
+                : `QR code to sign up for ${promo.title}`
+            }
             className="size-16 rounded-lg bg-white p-1"
           />
           <span className="text-xs font-medium text-gray-200">
-            Scan to sign up
+            {promo.kind === "meeting" ? "Scan for agenda" : "Scan to sign up"}
           </span>
         </div>
       </div>

@@ -15,6 +15,12 @@ import { formatPromoWhen } from "~/modules/big-kiosk-content/shared";
 
 /** The tight-mapped promo shape the dashboard loader sends. */
 export type MemberPromo = {
+  /**
+   * `event` — entered by staff (the link is a sign-up page). `meeting` — a
+   * government meeting BIG covers, filled in automatically (the link is its
+   * agenda page).
+   */
+  kind: "event" | "meeting";
   id: string;
   title: string;
   eventDate: string | Date | null;
@@ -57,7 +63,7 @@ export function PromoCardLink({ promo }: { promo: MemberPromo }) {
       />
       <div className="relative flex h-full flex-col justify-end p-4 text-white">
         <p className="text-xs font-semibold uppercase tracking-widest text-amber-300">
-          Happening at BIG
+          {promo.kind === "meeting" ? "Live on BIG" : "Happening at BIG"}
         </p>
         <p className="mt-0.5 line-clamp-2 text-base font-semibold leading-tight">
           {promo.title}
@@ -69,7 +75,7 @@ export function PromoCardLink({ promo }: { promo: MemberPromo }) {
             <span aria-hidden />
           )}
           <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-white/90 transition group-hover:text-white">
-            Sign up
+            {promo.kind === "meeting" ? "Agenda" : "Sign up"}
             <ArrowUpRightIcon className="size-3.5" aria-hidden />
           </span>
         </div>

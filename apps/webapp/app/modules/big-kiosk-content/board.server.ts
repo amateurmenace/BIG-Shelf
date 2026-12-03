@@ -30,7 +30,7 @@ import { Logger } from "~/utils/logger";
 import {
   getKioskClosedDays,
   getKioskConfig,
-  getKioskPromos,
+  getWallPromos,
   splitKioskNews,
 } from "./service.server";
 import { DEFAULT_MEMBERSHIP_SIGNUP_URL } from "./shared";
@@ -135,19 +135,9 @@ export async function loadKioskBoard({
     ),
     loadSection(
       "promos",
-      async () => {
-        const rows = await getKioskPromos({ organizationId });
-        // Tight-mapped: only what the public display renders.
-        return rows.map((promo) => ({
-          id: promo.id,
-          title: promo.title,
-          eventDate: promo.eventDate,
-          eventStartTime: promo.eventStartTime,
-          eventEndTime: promo.eventEndTime,
-          linkUrl: promo.linkUrl,
-          imageUrl: promo.imageUrl,
-        }));
-      },
+      // Staff-entered events, with free slots filled by the next Select Board
+      // / School Committee meetings (already tight-mapped for a public wall).
+      () => getWallPromos({ organizationId, timeZone }),
       [],
       failedSections
     ),

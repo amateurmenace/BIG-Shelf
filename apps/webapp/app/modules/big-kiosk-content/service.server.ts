@@ -25,6 +25,7 @@ import type {
   Organization,
   User,
 } from "@prisma/client";
+import { DateTime } from "luxon";
 import { z } from "zod";
 import { db } from "~/database/db.server";
 import { getSupabaseAdmin } from "~/integrations/supabase/client";
@@ -39,8 +40,14 @@ import {
 } from "~/utils/constants";
 import { isLikeShelfError, ShelfError } from "~/utils/error";
 import { parseFileFormData } from "~/utils/storage.server";
-import { MAX_KIOSK_PROMOS, PROMO_TIME_PATTERN, splitKioskNews } from "./shared";
-import type { KioskClosedDays } from "./shared";
+import { getUpcomingGovernmentMeetings } from "./government-meetings.server";
+import {
+  fillPromoSlots,
+  MAX_KIOSK_PROMOS,
+  PROMO_TIME_PATTERN,
+  splitKioskNews,
+} from "./shared";
+import type { KioskBoardPromo, KioskClosedDays } from "./shared";
 
 const label = "Kiosk" as const;
 
@@ -112,6 +119,48 @@ export async function getKioskPromos({
       label,
     });
   }
+}
+
+/**
+ * The cards the wall's promo strip (and the member dashboard's twin of it)
+ * actually shows: the org's staff-entered events, with any free slot filled by
+ * the next government meetings BIG covers. See `fillPromoSlots` for the rule.
+ *
+ * Tight-mapped: only what a public display renders — never `imagePath` or
+ * `createdById`.
+ *
+ * @param args.organizationId - The workspace whose promos to read
+ * @param args.timeZone - The viewer's IANA zone, to decide which staff-entered
+ *   events are already over
+ * @returns At most {@link MAX_KIOSK_PROMOS} cards
+ * @throws {ShelfError} If the promos cannot be read. The meetings feed never
+ *   throws — when it is down the strip just has fewer cards.
+ */
+export async function getWallPromos({
+  organizationId,
+  timeZone,
+}: {
+  organizationId: Organization["id"];
+  timeZone: string;
+}): Promise<KioskBoardPromo[]> {
+  const [rows, meetings] = await Promise.all([
+    getKioskPromos({ organizationId }),
+    getUpcomingGovernmentMeetings(),
+  ]);
+
+  return fillPromoSlots({
+    promos: rows.map((promo) => ({
+      id: promo.id,
+      title: promo.title,
+      eventDate: promo.eventDate,
+      eventStartTime: promo.eventStartTime,
+      eventEndTime: promo.eventEndTime,
+      linkUrl: promo.linkUrl,
+      imageUrl: promo.imageUrl,
+    })),
+    meetings,
+    todayKey: DateTime.now().setZone(timeZone).toFormat("yyyy-MM-dd"),
+  });
 }
 
 /**

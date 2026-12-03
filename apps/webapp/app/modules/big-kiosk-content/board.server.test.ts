@@ -8,7 +8,7 @@ import { loadKioskBoard } from "./board.server";
 import {
   getKioskClosedDays,
   getKioskConfig,
-  getKioskPromos,
+  getWallPromos,
 } from "./service.server";
 
 // why: there is no test database. These tests pin what the board does when a
@@ -18,7 +18,7 @@ vi.mock("~/modules/big-room-booking/service.server", () => ({
   getWeekAheadDigest: vi.fn(),
 }));
 vi.mock("./service.server", () => ({
-  getKioskPromos: vi.fn(),
+  getWallPromos: vi.fn(),
   getKioskConfig: vi.fn(),
   getKioskClosedDays: vi.fn(),
   // why: pure string helper re-exported by the service; keep its behaviour.
@@ -36,7 +36,8 @@ const args = {
   buildId: "build-1",
 };
 
-const promoRow = {
+const promoCard = {
+  kind: "event" as const,
   id: "promo-1",
   title: "Town Meeting Afterparty",
   eventDate: new Date("2026-12-03T00:00:00.000Z"),
@@ -44,9 +45,6 @@ const promoRow = {
   eventEndTime: "21:00",
   linkUrl: "https://example.com/afterparty",
   imageUrl: "https://example.com/afterparty.png",
-  // Columns the public wall must never receive.
-  imagePath: "org-big/kiosk-promos/afterparty.png",
-  createdById: "user-1",
 };
 
 beforeEach(() => {
@@ -62,7 +60,7 @@ beforeEach(() => {
       },
     ],
   } as never);
-  vi.mocked(getKioskPromos).mockResolvedValue([promoRow] as never);
+  vi.mocked(getWallPromos).mockResolvedValue([promoCard]);
   vi.mocked(getKioskConfig).mockResolvedValue({
     membershipHeadline: "Join us",
     membershipBlurb: null,
@@ -95,24 +93,19 @@ describe("loadKioskBoard", () => {
     ]);
   });
 
-  it("sends only the promo fields the wall renders", async () => {
+  it("asks for the wall's cards in the display's own timezone", async () => {
     const board = await loadKioskBoard(args);
 
-    expect(board.promos).toEqual([
-      {
-        id: "promo-1",
-        title: "Town Meeting Afterparty",
-        eventDate: new Date("2026-12-03T00:00:00.000Z"),
-        eventStartTime: "19:00",
-        eventEndTime: "21:00",
-        linkUrl: "https://example.com/afterparty",
-        imageUrl: "https://example.com/afterparty.png",
-      },
-    ]);
+    // The zone decides which staff-entered events are already over.
+    expect(getWallPromos).toHaveBeenCalledWith({
+      organizationId: "org-big",
+      timeZone: "America/New_York",
+    });
+    expect(board.promos).toEqual([promoCard]);
   });
 
   it("recovers from a one-off failure without anyone noticing", async () => {
-    vi.mocked(getKioskPromos).mockRejectedValueOnce(new Error("pool timeout"));
+    vi.mocked(getWallPromos).mockRejectedValueOnce(new Error("pool timeout"));
 
     const board = await loadKioskBoard(args);
 
@@ -121,7 +114,7 @@ describe("loadKioskBoard", () => {
   });
 
   it("loses only the section whose source stays down", async () => {
-    vi.mocked(getKioskPromos).mockRejectedValue(new Error("database is down"));
+    vi.mocked(getWallPromos).mockRejectedValue(new Error("database is down"));
 
     const board = await loadKioskBoard(args);
 
@@ -137,7 +130,7 @@ describe("loadKioskBoard", () => {
     const down = new Error("database is down");
     vi.mocked(getRoomsWithSchedule).mockRejectedValue(down);
     vi.mocked(getWeekAheadDigest).mockRejectedValue(down);
-    vi.mocked(getKioskPromos).mockRejectedValue(down);
+    vi.mocked(getWallPromos).mockRejectedValue(down);
     vi.mocked(getKioskConfig).mockRejectedValue(down);
     vi.mocked(getKioskClosedDays).mockRejectedValue(down);
 
