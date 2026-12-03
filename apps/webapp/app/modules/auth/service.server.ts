@@ -573,6 +573,98 @@ export async function validateSession(token: string) {
   }
 }
 
+/**
+ * BIG: what checking a session against the database found.
+ *
+ * `unknown` is the important one: the check itself could not run (the query
+ * failed). That says nothing about the session, and must never be treated as
+ * "revoked".
+ */
+export type SessionValidity = "valid" | "invalid" | "unknown";
+
+/**
+ * BIG: {@link validateSession}, but honest about the difference between "this
+ * session was revoked" and "I couldn't find out".
+ *
+ * `validateSession` answers `false` for both, and the `protect` middleware
+ * then DESTROYS the session — so a single dropped database connection signed
+ * the user out. For a person that is an annoying trip to the login page; for
+ * the unattended kiosk wallboard, which makes a request every thirty seconds
+ * all day, it was a display that kept ending up dead until staff signed it in
+ * again. The query is retried once (most failures are a stale pooled
+ * connection) before reporting `unknown`.
+ *
+ * @param token - The session's refresh token
+ * @returns `valid` / `invalid` when the database answered; `unknown` when it
+ *   could not be asked. Never throws.
+ */
+export async function getSessionValidity(
+  token: string
+): Promise<SessionValidity> {
+  const isLive = async () => {
+    const result = await db.$queryRaw<{ id: string }[]>`
+      SELECT id FROM auth.refresh_tokens
+      WHERE token = ${token}
+      AND revoked = false
+      LIMIT 1
+    `;
+    return result.length > 0;
+  };
+
+  for (const attempt of [1, 2]) {
+    try {
+      if (await isLive()) return "valid";
+
+      Logger.error(
+        new ShelfError({
+          cause: null,
+          message: "Refresh token is invalid or has been revoked",
+          label,
+          shouldBeCaptured: false,
+        })
+      );
+      return "invalid";
+    } catch (cause) {
+      if (attempt === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
+      }
+      Logger.error(
+        new ShelfError({
+          cause,
+          message:
+            "Could not check the session against the database; leaving it in place",
+          label,
+          shouldBeCaptured: false,
+        })
+      );
+    }
+  }
+  return "unknown";
+}
+
+/**
+ * BIG: true when a failed token refresh says nothing about the session itself
+ * — Supabase was unreachable, overloaded or rate-limiting — as opposed to
+ * Supabase REJECTING the refresh token (a 4xx), which means the session is
+ * over.
+ *
+ * Erring towards "transient" is safe: `protect` still checks every request's
+ * refresh token against the database, so a session that really was revoked is
+ * turned away there regardless of what this returns.
+ *
+ * @param cause - What {@link refreshAccessToken} threw
+ */
+export function isTransientAuthFailure(cause: unknown): boolean {
+  // refreshAccessToken wraps Supabase's error in a ShelfError.
+  const root = cause instanceof ShelfError ? cause.cause : cause;
+  // Network failure, or a 502/503/504 from Supabase's gateway.
+  if (isAuthRetryableFetchError(root)) return true;
+  if (isAuthApiError(root)) return root.status >= 500 || root.status === 429;
+  // A response Supabase's client could not even parse (a proxy's error page).
+  return root instanceof AuthError && root.name === "AuthUnknownError";
+}
+
 export async function refreshAccessToken(
   refreshToken?: string
 ): Promise<AuthSession> {

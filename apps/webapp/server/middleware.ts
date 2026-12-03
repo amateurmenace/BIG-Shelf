@@ -1,10 +1,12 @@
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { pathToRegexp } from "path-to-regexp";
 import { getSession } from "remix-hono/session";
 
 import {
+  getSessionValidity,
+  isTransientAuthFailure,
   refreshAccessToken,
-  validateSession,
 } from "~/modules/auth/service.server";
 import { SERVER_URL } from "~/utils/env";
 import { ShelfError } from "~/utils/error";
@@ -103,9 +105,17 @@ export function protect({
 
       return c.redirect(`${onFailRedirectTo}?redirectTo=${c.req.path}`);
     }
-    const isValidSession = await validateSession(auth.refreshToken);
+    // BIG: three answers, not two. "Couldn't check" used to be read as
+    // "revoked", so one dropped database connection destroyed the session.
+    const sessionValidity = await getSessionValidity(auth.refreshToken);
 
-    if (!isValidSession) {
+    if (sessionValidity === "unknown") {
+      // Fail closed — the request is not served — but leave the session alone:
+      // the next request, a moment later, will be able to check it.
+      return sessionCheckUnavailable(c);
+    }
+
+    if (sessionValidity === "invalid") {
       session.flash(
         "errorMessage",
         "Session might have expired. Please log in again."
@@ -123,6 +133,58 @@ export function protect({
     }
     return next();
   });
+}
+
+/**
+ * BIG: the response for a request whose session could not be checked because
+ * the database did not answer. A 503 that asks to be retried, and — unlike the
+ * redirect to /login it replaces — destroys nothing.
+ *
+ * A browser loading a page gets a minimal one that reloads itself, so a tab
+ * (or the kiosk wallboard) recovers without anyone touching it. Everything
+ * else (loader fetches, API calls) gets JSON.
+ */
+function sessionCheckUnavailable(c: Context) {
+  const retryAfterSeconds = 5;
+  c.header("Retry-After", String(retryAfterSeconds));
+  c.header("Cache-Control", "no-store");
+
+  const isPageLoad =
+    c.req.method === "GET" &&
+    !c.req.path.endsWith(".data") &&
+    (c.req.header("accept") ?? "").includes("text/html");
+
+  if (!isPageLoad) {
+    return c.json(
+      {
+        error: {
+          message:
+            "The server is briefly unavailable. Please try again in a moment.",
+        },
+      },
+      503
+    );
+  }
+
+  // Static markup only: nothing from the request is echoed into the page.
+  return c.html(
+    `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="refresh" content="${retryAfterSeconds}" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Reconnecting…</title>
+  </head>
+  <body style="margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center;background:#101828;color:#fff;font-family:system-ui,sans-serif;text-align:center">
+    <div>
+      <p style="font-size:1.5rem;font-weight:600;margin:0 0 .5rem">Back in a moment</p>
+      <p style="margin:0;color:#98a2b3">Reconnecting — this page will reload by itself.</p>
+    </div>
+  </body>
+</html>`,
+    503
+  );
 }
 
 /** Match against pre-compiled regexes (used by protect middleware) */
@@ -144,6 +206,21 @@ function isExpiringSoon(expiresAt: number | undefined) {
 }
 
 /**
+ * BIG: how long a session may keep going on an access token that could not be
+ * renewed because Supabase was unreachable. Long enough to ride out any real
+ * outage; bounded so that a session Supabase would have ended (a banned user,
+ * a session time limit) cannot outlive an outage indefinitely.
+ */
+const REFRESH_GRACE_MS = 6 * 60 * 60 * 1000;
+
+/** True once the access token has been expired for longer than the grace. */
+function isOverdueBeyondGrace(expiresAt: number | undefined) {
+  // No expiry on record: nothing to measure the grace from, so grant none.
+  if (!expiresAt) return true;
+  return Date.now() - expiresAt * 1000 > REFRESH_GRACE_MS;
+}
+
+/**
  * Refresh access token middleware
  *
  */
@@ -158,7 +235,27 @@ export function refreshSession() {
 
     try {
       session.set(authSessionKey, await refreshAccessToken(auth.refreshToken));
-    } catch (_cause) {
+    } catch (cause) {
+      // BIG: only sign the user out when Supabase actually REJECTED the
+      // refresh token. If Supabase was merely unreachable, keep the session
+      // and try again on the next request — otherwise every network blip at
+      // the top of the hour signed someone (and the kiosk wall) out.
+      if (
+        isTransientAuthFailure(cause) &&
+        !isOverdueBeyondGrace(auth.expiresAt)
+      ) {
+        Logger.error(
+          new ShelfError({
+            cause,
+            message:
+              "Could not refresh the access token (transient); keeping the session and retrying on the next request",
+            label: "Auth",
+            shouldBeCaptured: false,
+          })
+        );
+        return next();
+      }
+
       session.flash(
         "errorMessage",
         "You have been logged out. Please log in again."
